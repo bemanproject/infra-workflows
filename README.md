@@ -78,6 +78,61 @@ This provides a workflow for running the
 [pre-commit](https://github.com/pre-commit/pre-commit) checks Beman libraries use, on pull
 requests and on push.
 
+Call it from a workflow triggered on `pull_request` and `push`, with a read-only token. The PR
+job runs the pull request's own hooks, so it must not hold any write permission:
+
+```yaml
+name: Lint Check (pre-commit)
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  pre-commit:
+    uses: bemanproject/infra-workflows/.github/workflows/reusable-beman-pre-commit.yml@<tag>
+```
+
+When pre-commit fails on a pull request, the job uploads pre-commit's fixes as the
+`pre-commit-suggestions` artifact. `reusable-beman-pre-commit-suggest.yml` posts them.
+
+## `reusable-beman-pre-commit-suggest.yml`
+
+This posts pre-commit's fixes to the pull request as review suggestions, using
+[reviewdog](https://github.com/reviewdog/reviewdog). It needs `pull-requests: write`, which a
+`pull_request` workflow from a fork never gets, so it runs separately, on `workflow_run`.
+`workflow_run` workflows always run from the default branch's copy and this one never checks out
+the pull request's code. It treats the artifact as untrusted data, and posts only if the PR the
+artifact names has, as its current head, the commit the pre-commit run tested.
+
+Call it from a second workflow, naming the first by its `name:`:
+
+```yaml
+name: Lint Check (pre-commit) suggestions
+
+on:
+  workflow_run:
+    workflows: ["Lint Check (pre-commit)"]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  suggest:
+    uses: bemanproject/infra-workflows/.github/workflows/reusable-beman-pre-commit-suggest.yml@<tag>
+```
+
+Because `workflow_run` uses the default branch's copy, this workflow cannot be tested from the
+pull request that adds it. Merge it, then watch the next pull request whose pre-commit check
+fails.
+
 ## `reusable-beman-submodule-check.yml`
 
 This provides a workflow for checking consistency of
