@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Posts pre-commit's fixes to a pull request as review suggestions.
+#
+# This is the privileged half of a two-workflow split. The unprivileged half,
+# reusable-beman-pre-commit.yml, runs pre-commit on `pull_request` with a
+# read-only token and, when pre-commit fails, uploads its fixes as the
+# `pre-commit-suggestions` artifact. This workflow is called from a caller
+# triggered by `workflow_run` on that caller's completion. It runs from the
+# default branch, holds `pull-requests: write`, and never checks out or runs
+# code from the pull request.
+#
+# Everything in the artifact is untrusted: a fork PR controls all of it. It is
+# never executed, never interpolated into a shell command, and the PR number
+# it names is accepted only if that PR's head is the commit the triggering run
+# tested.
+
+name: 'Beman pre-commit suggestions'
+on:
+  workflow_call:
+jobs:
+  suggest:
+    name: Pre-Commit suggestions on PR
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure'
+
+    permissions:
+      actions: read
+      pull-requests: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+
+    steps:
+        # pre-commit can fail without leaving fixes to suggest (a hook that
+        # only reports, or a failure before pre-commit ran). No artifact means
+        # nothing to do.
+      - name: Look for suggestions
+        id: find
+        run: |
+          count=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts" \
+            --jq '[.artifacts[] | select(.name == "pre-commit-suggestions" and (.expired | not))] | length')
+          if [ "${count}" -gt 0 ]; then
+            echo "found=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "No pre-commit-suggestions artifact on run ${RUN_ID}."
+            echo "found=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Download suggestions
+        if: ${{ steps.find.outputs.found == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pre-commit-suggestions
+          path: ${{ runner.temp }}/pre-commit-suggestions
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+        # Validate before use. The PR number must be a number, the recorded
+        # SHA must be the commit the triggering run tested, and that PR's
+        # current head must be that commit too. The last check binds the
+        # artifact to its own PR: it cannot name another PR to comment on, and
+        # suggestions for a superseded push are dropped.
+      - name: Validate suggestions
+        id: validate
+        if: ${{ steps.find.outputs.found == 'true' }}
+        run: |
+          set -euo pipefail
+          SUGGESTIONS="${RUNNER_TEMP}/pre-commit-suggestions"
+          diff="${SUGGESTIONS}/pre-commit.diff"
+          for f in pr-number head-sha pre-commit.diff; do
+            if [ ! -f "${SUGGESTIONS}/${f}" ] || [ -L "${SUGGESTIONS}/${f}" ]; then
+              echo "::error::artifact is missing ${f} or it is not a regular file"
+              exit 1
+            fi
+          done
+
+          pr=$(head -c 32 "${SUGGESTIONS}/pr-number" | tr -d '[:space:]')
+          sha=$(head -c 64 "${SUGGESTIONS}/head-sha" | tr -d '[:space:]')
+          if ! [[ "${pr}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+            echo "::error::artifact pr-number is not a PR number"
+            exit 1
+          fi
+          if ! [[ "${sha}" =~ ^[0-9a-f]{40}$ ]] || [ "${sha}" != "${RUN_HEAD_SHA}" ]; then
+            echo "::error::artifact head-sha does not match the triggering run's head SHA"
+            exit 1
+          fi
+
+          pr_head=$(gh api "repos/${REPO}/pulls/${pr}" --jq 'select(.state == "open") | .head.sha')
+          if [ "${pr_head}" != "${RUN_HEAD_SHA}" ]; then
+            echo "PR #${pr} is closed or its head has moved on from ${RUN_HEAD_SHA}; not posting stale suggestions."
+            echo "post=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          size=$(stat --format=%s "${diff}")
+          if [ "${size}" -eq 0 ]; then
+            echo "pre-commit failed without changing any tracked file; nothing to suggest."
+            echo "post=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [ "${size}" -gt 1048576 ]; then
+            echo "::warning::pre-commit's fixes are ${size} bytes; too large to post as suggestions. See the pre-commit run's log."
+            echo "post=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "pr=${pr}" >> "${GITHUB_OUTPUT}"
+          echo "post=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Set up reviewdog
+        if: ${{ steps.validate.outputs.post == 'true' }}
+        uses: reviewdog/action-setup@d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f # v1.5.0
+        with:
+          reviewdog_version: v0.21.3
+
+        # Under GitHub Actions reviewdog takes the PR number and commit from
+        # the event payload, and a workflow_run payload has no pull_request.
+        # Unsetting GITHUB_ACTIONS makes it use the CI_* variables instead.
+        # reviewdog also needs a git working tree to resolve paths, so run it
+        # in an empty repository: there is no PR code here to check out.
+      - name: Post suggestions
+        if: ${{ steps.validate.outputs.post == 'true' }}
+        env:
+          PR_NUMBER: ${{ steps.validate.outputs.pr }}
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SUGGESTIONS="${RUNNER_TEMP}/pre-commit-suggestions"
+          workdir="${RUNNER_TEMP}/reviewdog-workdir"
+          git init --quiet "${workdir}"
+          cd "${workdir}"
+          env -u GITHUB_ACTIONS \
+            CI_PULL_REQUEST="${PR_NUMBER}" \
+            CI_COMMIT="${RUN_HEAD_SHA}" \
+            CI_REPO_OWNER="${REPO%%/*}" \
+            CI_REPO_NAME="${REPO#*/}" \
+            reviewdog \
+              -name=pre-commit \
+              -f=diff \
+              -f.diff.strip=1 \
+              -reporter=github-pr-review \
+              -filter-mode=diff_context \
+              -level=warning \
+              -fail-level=none \
+              < "${SUGGESTIONS}/pre-commit.diff"
