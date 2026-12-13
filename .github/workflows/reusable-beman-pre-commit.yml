@@ -26,27 +26,43 @@ jobs:
       - name: Run pre-commit
         run: pip install pre-commit && pre-commit run --all-files
 
-  pre-commit-pr:
-    name: Pre-Commit check on PR
+  # In older versions, users called this workflow with pull_request_target, which
+  # is insecure. Now it needs to be called with pull_request instead.
+  # Without this check, if the job is called with pull_request_target, it would just
+  # get skipped; the check makes it fail instead.
+  pre-commit-wrong-event:
+    name: Pre-Commit wrong trigger
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'pull_request_target' }}
 
+    steps:
+      - name: Fail
+        run: |
+          echo "::error::Call this workflow on pull_request, not pull_request_target (see README)."
+          exit 1
+
+  pre-commit-pr:
+    name: Pre-Commit check on PR
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'pull_request' }}
+
     permissions:
       contents: read
-      checks: write
-      issues: write
+      # Because this runs as pull_request rather than pull_request_target, this only
+      # actually gives out a write token for PRs from the same repository.
       pull-requests: write
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-
-        # pull_request_target checkout the base of the repo
-        # We need to checkout the actual pr to lint the changes.
       - name: Checkout pr
-        run: gh pr checkout ${{ github.event.number }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+        # The checkout is a detached HEAD. beman-tidy reads the active branch
+        # name and fails on a detached HEAD, so put the checkout on a branch.
+      - name: Create local branch
+        run: git switch --create pull-request
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -60,12 +76,17 @@ jobs:
 
       - name: Run pre-commit
         id: run-pre-commit
-        run: pip install pre-commit && pre-commit run --all-files
+        run: pip install pre-commit && pre-commit run --all-files --show-diff-on-failure
 
-        # Review dog posts the suggested change from pre-commit to the pr.
       - name: suggester / pre-commit
         uses: reviewdog/action-suggester@c387862ad6765a9729f2b40ee4d8b5769f2145c7 # v1.26.1
-        if: ${{ failure() && steps.run-pre-commit.conclusion == 'failure' }}
+        # Reviewdog will try to post comments showing suggested changes to fix pre-commit.
+        # We need to skip PRs from forks/dependabot since they get a read-only token,
+        # which makes reviewdog's attempts to do so fail.
+        if: >-
+          ${{ failure() && steps.run-pre-commit.conclusion == 'failure' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]' }}
         with:
           tool_name: pre-commit
           level: warning
