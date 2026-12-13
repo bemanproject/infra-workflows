@@ -78,6 +78,33 @@ This provides a workflow for running the
 [pre-commit](https://github.com/pre-commit/pre-commit) checks Beman libraries use, on pull
 requests and on push.
 
+Call it from a workflow triggered on `pull_request` and `push`. Don't use `pull_request_target`:
+the PR job runs the pull request's own pre-commit hooks, which would then run with a write token,
+and GitHub blocks that event on public repositories by default.
+
+```yaml
+name: Lint Check (pre-commit)
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pre-commit:
+    uses: bemanproject/infra-workflows/.github/workflows/reusable-beman-pre-commit.yml@<tag>
+```
+
+When pre-commit fails on a pull request, its fixes are posted as review suggestions. That works
+only for pull requests from branches in the same repository. Pull requests from forks and from
+Dependabot get a read-only token, so there the check still fails but no comment is posted: see
+the log for the diff.
+
 ## `reusable-beman-submodule-check.yml`
 
 This provides a workflow for checking consistency of
