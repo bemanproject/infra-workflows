@@ -78,6 +78,14 @@ This provides a workflow for running the
 [pre-commit](https://github.com/pre-commit/pre-commit) checks Beman libraries use, on pull
 requests and on push.
 
+It needs `pull_request` rather than `pull_request_target` for security reasons (otherwise
+PRs in forks would run the pull request's own pre-commit hooks with access to a write
+token, which is insecure and blocked by GitHub).
+
+It uses reviewdog to post suggested fixes to address pre-commit violations; this is only
+enabled for pull requests originating from the same repository, not forks, also for
+security reasons.
+
 ## `reusable-beman-submodule-check.yml`
 
 This provides a workflow for checking consistency of
