@@ -119,6 +119,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Install port via manifest with overlay
+        shell: bash
         working-directory: ${{ runner.temp }}
         env:
           PORT_NAME: ${{ inputs.port_name }}
