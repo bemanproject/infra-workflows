@@ -209,6 +209,7 @@ jobs:
           exclude = $GITHUB_WORKSPACE/tests/.*
           coveralls = $GITHUB_WORKSPACE/coverage.json
           coveralls-pretty = yes
+          exclude-throw-branches = yes
           merge-mode-functions = separate
           gcov-ignore-parse-errors = suspicious_hits.warn_once_per_file
           gcov-ignore-parse-errors = negative_hits.warn_once_per_file
