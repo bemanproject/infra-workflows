@@ -46,6 +46,19 @@ the following example:
 
 It then runs jobs corresponding to the specified set of configurations.
 
+Clang jobs can select a libstdc++ version by adding it to the name, as in this example for
+Clang 18:
+
+```json
+{ "stdlibs": ["libstdc++-13", "libstdc++-14"], "tests": ["Release.Default"] }
+```
+
+Versions 11 to 16 are available in the
+[Clang images](https://github.com/bemanproject/infra-containers), but Clang 17 and 18 can't
+compile version 16. Plain `libstdc++` uses the image's default version. The selected version
+determines the headers and the files used for linking; at run time, programs always load the
+newest libstdc++. Jobs that use `import std` only work with the image's default version.
+
 ## `reusable-beman-create-issue-when-fault.yml`
 
 This workflow is intended to help with projects that invoke CI on a scheduled basis when
