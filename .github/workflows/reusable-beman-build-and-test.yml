@@ -104,14 +104,18 @@ jobs:
         run: |
           cxxversion=${{ matrix.config.cxxversion }}
           echo "cpp_version=${cxxversion#c++}" >> "$GITHUB_OUTPUT"
+          stdlib=${{ matrix.config.stdlib }}
           case ${{ matrix.config.compiler }} in
             gcc) echo "toolchain_file=infra/cmake/gnu-toolchain.cmake" >> "$GITHUB_OUTPUT" ;;
             clang*)
-              case ${{ matrix.config.stdlib }} in
-                libstdc++)
+              case $stdlib in
+                libstdc++|libstdc++-*)
                   echo "toolchain_file=infra/cmake/llvm-toolchain.cmake" >> "$GITHUB_OUTPUT" ;;
                 libc++)
                   echo "toolchain_file=infra/cmake/llvm-libc++-toolchain.cmake" >> "$GITHUB_OUTPUT" ;;
+                *)
+                  echo "::error::Unknown stdlib $stdlib for ${{ matrix.config.compiler }}."
+                  exit 1 ;;
               esac ;;
             appleclang)
               echo "toolchain_file=infra/cmake/appleclang-toolchain.cmake" >> "$GITHUB_OUTPUT" ;;
@@ -122,21 +126,37 @@ jobs:
           echo "build_config=${test%%[.]*}" >> "$GITHUB_OUTPUT"
           test_type=${test##*[.]}
           echo "test_type=$test_type" >> "$GITHUB_OUTPUT"
+          cmake_extra_args=
           case $test_type in
             Default) ;;
             TSan)
-              echo "cmake_extra_args=-DBEMAN_BUILDSYS_SANITIZER=TSan" >> "$GITHUB_OUTPUT" ;;
+              cmake_extra_args="-DBEMAN_BUILDSYS_SANITIZER=TSan" ;;
             MaxSan)
-              echo "cmake_extra_args=-DBEMAN_BUILDSYS_SANITIZER=MaxSan" >> "$GITHUB_OUTPUT" ;;
+              cmake_extra_args="-DBEMAN_BUILDSYS_SANITIZER=MaxSan" ;;
             Werror)
-              echo "cmake_extra_args=-DCMAKE_CXX_FLAGS='-Werror=all -Werror=extra'" >> "$GITHUB_OUTPUT" ;;
+              cmake_extra_args="-DCMAKE_CXX_FLAGS='-Werror=all -Werror=extra'" ;;
             Dynamic)
-              echo "cmake_extra_args=-DBUILD_SHARED_LIBS=on" >> "$GITHUB_OUTPUT" ;;
+              cmake_extra_args="-DBUILD_SHARED_LIBS=on" ;;
             Coverage)
-              echo "cmake_extra_args=-DCMAKE_CXX_FLAGS='-fno-default-inline -fno-inline --coverage -fprofile-abs-path'" >> "$GITHUB_OUTPUT";;
+              cmake_extra_args="-DCMAKE_CXX_FLAGS='-fno-default-inline -fno-inline --coverage -fprofile-abs-path'" ;;
             *)
-              echo "cmake_extra_args=$test_type" >> "$GITHUB_OUTPUT" ;;
+              cmake_extra_args="$test_type" ;;
           esac
+
+          # "libstdc++-<version>" selects one of the versions in the Clang images.
+          if [[ $stdlib == libstdc++-* ]]; then
+            gcc_install_dir=$(echo /opt/gcc/"${stdlib#libstdc++-}"/lib/gcc/*/*)
+            if [[ ${{ matrix.config.compiler }} != clang* || ! -d $gcc_install_dir ]]; then
+              echo "::error::$stdlib is not available for ${{ matrix.config.compiler }} ${{ matrix.config.version }}. Only Clang jobs can select a version, and it must be in the image's /opt/gcc directory."
+              exit 1
+            fi
+            # CMake only uses the last CMAKE_CXX_FLAGS, so add to an existing one.
+            if [[ $cmake_extra_args != *-DCMAKE_CXX_FLAGS=* ]]; then
+              cmake_extra_args+=" -DCMAKE_CXX_FLAGS="
+            fi
+            cmake_extra_args=${cmake_extra_args/-DCMAKE_CXX_FLAGS=/"-DCMAKE_CXX_FLAGS='--gcc-install-dir=$gcc_install_dir '"}
+          fi
+          echo "cmake_extra_args=$cmake_extra_args" >> "$GITHUB_OUTPUT"
       - name: Print parameters
         shell: bash
         run: |
