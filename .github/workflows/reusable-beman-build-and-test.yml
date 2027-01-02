@@ -168,23 +168,24 @@ jobs:
           cmake \
             -B build \
             -S . \
+            -DCMAKE_BUILD_TYPE=${{ steps.vars.outputs.build_config }} \
             -DCMAKE_CXX_STANDARD=${{ steps.vars.outputs.cpp_version }} \
             -DCMAKE_TOOLCHAIN_FILE="${{ steps.vars.outputs.toolchain_file }}" \
             -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="./infra/cmake/use-fetch-content.cmake" \
             ${{ steps.vars.outputs.cmake_extra_args }}
         env:
-          CMAKE_GENERATOR: "Ninja Multi-Config"
+          CMAKE_GENERATOR: "Ninja"
       - name: Build
         shell: bash
         run: |
-          cmake --build build --config ${{ steps.vars.outputs.build_config }} --parallel --verbose
+          cmake --build build --parallel --verbose
 
           # The all_verify_interface_header_sets meta-target only exists when at
           # least one target enables VERIFY_INTERFACE_HEADER_SETS. Configurations
           # that ship a library purely as a C++ module won't generate it; treat
           # ninja's "unknown target" as a no-op rather than a failure.
           verify_log=$(mktemp)
-          if cmake --build build --config ${{ steps.vars.outputs.build_config }} --target all_verify_interface_header_sets 2>&1 | tee "$verify_log"; then
+          if cmake --build build --target all_verify_interface_header_sets 2>&1 | tee "$verify_log"; then
             :
           elif grep -q "unknown target.*all_verify_interface_header_sets" "$verify_log"; then
             echo "::notice::No interface header sets to verify in this configuration; skipping."
@@ -192,11 +193,11 @@ jobs:
             exit 1
           fi
 
-          cmake --install build --config ${{ steps.vars.outputs.build_config }} --prefix /opt/beman.package
+          cmake --install build --prefix /opt/beman.package
           ls -R /opt/beman.package
       - name: Test
         shell: bash
-        run: ctest --test-dir build --build-config ${{ steps.vars.outputs.build_config }} --output-on-failure
+        run: ctest --test-dir build --output-on-failure
       - name: Generate Coverage Files
         if: steps.vars.outputs.test_type == 'Coverage' && github.event_name != 'schedule'
         shell: bash
